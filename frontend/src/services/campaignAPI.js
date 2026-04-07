@@ -40,7 +40,7 @@ API.interceptors.response.use(
 
 export const campaignAPI = {
   // Campaign creation and management
-createCampaign: (data) => API.post("/campaign/start", { brief: typeof data === "string" ? data : data.brief || JSON.stringify(data) }),
+  createCampaign: (data) => API.post("/campaign/start", data),
   // Approvals
   getApprovals: () => API.get("/approvals"),
   approveCampaign: (approvalId) => API.post("/approvals/decide", { approval_id: approvalId, approved: true }),

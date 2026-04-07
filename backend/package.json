@@ -1,17 +1,24 @@
 {
   "name": "campaignpilot-backend",
   "version": "1.0.0",
+  "type": "commonjs",
   "main": "main.js",
   "scripts": {
     "start": "node main.js",
     "dev": "nodemon main.js",
     "legacy": "node server.js"
   },
-  "keywords": ["ai", "marketing", "campaign", "automation"],
+  "keywords": [
+    "ai",
+    "marketing",
+    "campaign",
+    "automation"
+  ],
   "author": "",
   "license": "ISC",
   "description": "AI-powered email campaign automation system with multi-agent architecture",
   "dependencies": {
+    "@sendgrid/mail": "^8.1.6",
     "axios": "^1.13.6",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",

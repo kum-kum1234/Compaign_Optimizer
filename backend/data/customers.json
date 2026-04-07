@@ -1,0 +1,22 @@
+[
+  { "id": 1, "name": "Riya", "age": 65, "email": "riya@gmail.com", "segment": "senior" },
+  { "id": 2, "name": "Anita", "age": 62, "email": "anita@gmail.com", "segment": "senior" },
+  { "id": 3, "name": "Priya", "age": 58, "email": "priya@gmail.com", "segment": "senior" },
+  { "id": 4, "name": "Meera", "age": 61, "email": "meera@gmail.com", "segment": "senior" },
+  { "id": 5, "name": "Divya", "age": 59, "email": "divya@gmail.com", "segment": "senior" },
+  { "id": 6, "name": "Kavya", "age": 35, "email": "kavya@gmail.com", "segment": "regular" },
+  { "id": 7, "name": "Anjali", "age": 42, "email": "anjali@gmail.com", "segment": "regular" },
+  { "id": 8, "name": "Neha", "age": 38, "email": "neha@gmail.com", "segment": "regular" },
+  { "id": 9, "name": "Zara", "age": 45, "email": "zara@gmail.com", "segment": "regular" },
+  { "id": 10, "name": "Sneha", "age": 40, "email": "sneha@gmail.com", "segment": "regular" },
+  { "id": 11, "name": "Pooja", "age": 63, "email": "pooja@gmail.com", "segment": "senior" },
+  { "id": 12, "name": "Sunita", "age": 60, "email": "sunita@gmail.com", "segment": "senior" },
+  { "id": 13, "name": "Rajini", "age": 64, "email": "rajini@gmail.com", "segment": "senior" },
+  { "id": 14, "name": "Lalita", "age": 62, "email": "lalita@gmail.com", "segment": "senior" },
+  { "id": 15, "name": "Geeta", "age": 61, "email": "geeta@gmail.com", "segment": "senior" },
+  { "id": 16, "name": "Shreya", "age": 36, "email": "shreya@gmail.com", "segment": "regular" },
+  { "id": 17, "name": "Isha", "age": 41, "email": "isha@gmail.com", "segment": "regular" },
+  { "id": 18, "name": "Nikita", "age": 39, "email": "nikita@gmail.com", "segment": "regular" },
+  { "id": 19, "name": "Ritika", "age": 44, "email": "ritika@gmail.com", "segment": "regular" },
+  { "id": 20, "name": "Simran", "age": 37, "email": "simran@gmail.com", "segment": "regular" }
+]

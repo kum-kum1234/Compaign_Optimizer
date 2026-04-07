@@ -2,7 +2,7 @@ const axios = require("axios")
 
 class CampaignXService {
   constructor() {
-    this.baseURL = "https://campaignx.inxiteout.ai/api/v1"
+    this.baseURL = process.env.CAMPAIGNX_BASE_URL || "https://campaignx.inxiteout.ai/api/v1"
     this.apiKey = process.env.CAMPAIGNX_API_KEY
     this.timeout = 15000
   }

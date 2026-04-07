@@ -1,0 +1,14 @@
+[
+  {
+    "subject_type": "short",
+    "segment": "senior",
+    "open_rate": 28,
+    "click_rate": 6
+  },
+  {
+    "subject_type": "long",
+    "segment": "senior",
+    "open_rate": 18,
+    "click_rate": 3
+  }
+]

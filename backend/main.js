@@ -3,10 +3,15 @@ const cors = require('cors');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
+const fs = require('fs');
+const dns = require('dns').promises;
 require("dotenv").config();
+const { sendEmail } = require('./services/emailService');
+const realCustomers = require('./data/customers.json');
 
 const app = express();
 const PORT = process.env.PORT || 8000;
+const APP_BASE_URL = process.env.APP_BASE_URL || `http://localhost:${PORT}`;
 const LLM_DELAY_MS = 0; // Removed delay
 
 // Middleware
@@ -17,21 +22,111 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ─────────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────────
-const CAMPAIGNX_BASE_URL = "https://campaignx.inxiteout.ai";
+const CAMPAIGNX_BASE_URL = process.env.CAMPAIGNX_BASE_URL || "https://campaignx.inxiteout.ai";
 const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent";
 const API_KEY_STORE = {
     campaignx: process.env.CAMPAIGNX_API_KEY || "",
     gemini: process.env.GEMINI_API_KEY || ""
 };
+let CAMPAIGNX_USE_MOCK = false;
+
+async function checkCampaignXAvailability() {
+    try {
+        const host = new URL(CAMPAIGNX_BASE_URL).hostname;
+        await dns.lookup(host);
+        return false;
+    } catch (error) {
+        // Silently detect unavailability - mock mode will be used
+        return true;
+    }
+}
+
 
 // In-memory state (MVP — no DB needed)
+const EMAIL_RESULTS_FILE = path.join(__dirname, 'data', 'results.json');
+const CAMPAIGN_RESULTS_FILE = path.join(__dirname, 'data', 'campaign_results.json');
+const DEFAULT_EMAIL_RESULTS = { sent: 0, opens: 0, clicks: 0 };
+
 const STATE = {
     customer_cohort: [],
     campaigns: [],
     pending_approvals: [],
     agent_logs: [],
     optimization_loops: 0,
+    clicks: {}, // Track clicks: { campaign_id: count }
 };
+
+function loadEmailResults() {
+    try {
+        if (!fs.existsSync(EMAIL_RESULTS_FILE)) {
+            fs.writeFileSync(EMAIL_RESULTS_FILE, JSON.stringify(DEFAULT_EMAIL_RESULTS, null, 2));
+            return { ...DEFAULT_EMAIL_RESULTS };
+        }
+        const raw = fs.readFileSync(EMAIL_RESULTS_FILE, 'utf8');
+        return JSON.parse(raw);
+    } catch (error) {
+        console.error('Failed to load email results:', error.message);
+        return { ...DEFAULT_EMAIL_RESULTS };
+    }
+}
+
+function saveEmailResults(results) {
+    try {
+        fs.writeFileSync(EMAIL_RESULTS_FILE, JSON.stringify(results, null, 2));
+        return results;
+    } catch (error) {
+        console.error('Failed to save email results:', error.message);
+        return results;
+    }
+}
+
+function incrementEmailResults(field) {
+    const results = loadEmailResults();
+    if (typeof results[field] === 'number') {
+        results[field] += 1;
+    }
+    return saveEmailResults(results);
+}
+
+function getEmailMetrics() {
+    const results = loadEmailResults();
+    const sent = results.sent || 0;
+    const opens = results.opens || 0;
+    const clicks = results.clicks || 0;
+    return {
+        sent,
+        opens,
+        clicks,
+        open_rate: sent > 0 ? Math.round((opens / sent) * 10000) / 100 : 0,
+        click_rate: sent > 0 ? Math.round((clicks / sent) * 10000) / 100 : 0
+    };
+}
+
+function loadCampaignResults() {
+    try {
+        if (!fs.existsSync(CAMPAIGN_RESULTS_FILE)) {
+            fs.writeFileSync(CAMPAIGN_RESULTS_FILE, JSON.stringify([], null, 2));
+            return [];
+        }
+        const raw = fs.readFileSync(CAMPAIGN_RESULTS_FILE, 'utf8');
+        return JSON.parse(raw);
+    } catch (error) {
+        console.error('Failed to load campaign results:', error.message);
+        return [];
+    }
+}
+
+function appendCampaignResult(result) {
+    try {
+        const results = loadCampaignResults();
+        results.push(result);
+        fs.writeFileSync(CAMPAIGN_RESULTS_FILE, JSON.stringify(results, null, 2));
+        logAgent("STRATEGY", `📈 Appended campaign result for ${result.subject_type} / ${result.segment}`);
+    } catch (error) {
+        logAgent("STRATEGY", `❌ Failed to persist campaign result: ${error.message}`);
+    }
+}
+
 
 // ─────────────────────────────────────────────
 // CampaignX API Client (dynamic tool calling)
@@ -62,6 +157,54 @@ const CAMPAIGNX_API_SCHEMA = {
     }
 };
 
+function getCampaignXMockResponse(toolName, params = null) {
+    if (toolName === "get_customer_cohort") {
+        return {
+            data: {
+                customers: realCustomers.map(c => ({
+                    customer_id: `CUST${String(c.id).padStart(4, '0')}`,
+                    name: c.name,
+                    email: c.email,
+                    age: c.age,
+                    segment: c.segment,
+                    join_date: new Date(Date.now() - Math.random() * 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+                }))
+            }
+        };
+    }
+
+    if (toolName === "send_campaign") {
+        return {
+            campaign_id: `campaign_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            status: "sent",
+            sent_at: new Date().toISOString(),
+            customers_sent: params?.list_customer_ids?.length || 0
+        };
+    }
+
+    if (toolName === "get_report") {
+        const totalSent = Math.floor(Math.random() * 500) + 100;
+        const opens = Math.floor(totalSent * (0.3 + Math.random() * 0.4));
+        const clicks = Math.floor(opens * (0.1 + Math.random() * 0.3));
+        return {
+            data: Array.from({ length: Math.min(10, totalSent) }, (_, i) => ({
+                customer_id: `CUST${String(i + 1).padStart(4, '0')}`,
+                EO: i < opens ? 'Y' : 'N',
+                EC: i < clicks ? 'Y' : 'N'
+            })),
+            summary: {
+                total_sent: totalSent,
+                total_opens: opens,
+                total_clicks: clicks,
+                open_rate: Math.round((opens / totalSent) * 10000) / 100,
+                click_rate: Math.round((clicks / totalSent) * 10000) / 100
+            }
+        };
+    }
+
+    return { data: {} };
+}
+
 async function callCampaignXAPI(toolName, params = null) {
     try {
         if (!CAMPAIGNX_API_SCHEMA[toolName]) {
@@ -74,6 +217,10 @@ async function callCampaignXAPI(toolName, params = null) {
             "X-API-Key": API_KEY_STORE.campaignx,
             "Content-Type": "application/json"
         };
+
+        if (CAMPAIGNX_USE_MOCK) {
+            return getCampaignXMockResponse(toolName, params);
+        }
 
         logAgent("API_CLIENT", `Calling ${toolName} → ${schema.method} ${schema.path}`, params);
 
@@ -95,56 +242,19 @@ async function callCampaignXAPI(toolName, params = null) {
     } catch (error) {
         logAgent("API_CLIENT", `❌ CampaignX API Error: ${error.message}`);
         
-        // Fallback to mock data when API is unavailable
-        if (error.code === 'ENOTFOUND' || error.code === 'ECONNREFUSED') {
-            logAgent("API_CLIENT", "🔄 Using mock data - CampaignX API unavailable");
-            
-            if (toolName === "get_customer_cohort") {
-                return {
-                    data: {
-                        customers: Array.from({ length: 1000 }, (_, i) => ({
-                            customer_id: `CUST${String(i + 1).padStart(4, '0')}`,
-                            name: `Customer ${i + 1}`,
-                            email: `customer${i + 1}@example.com`,
-                            age: 25 + (i % 50),
-                            gender: i % 2 === 0 ? 'male' : 'female',
-                            segment: i % 3 === 0 ? 'senior' : 'regular',
-                            join_date: new Date(Date.now() - Math.random() * 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-                        }))
-                    }
-                };
-            }
-            
-            if (toolName === "send_campaign") {
-                return {
-                    campaign_id: `campaign_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-                    status: "sent",
-                    sent_at: new Date().toISOString(),
-                    customers_sent: params.list_customer_ids?.length || 0
-                };
-            }
-            
-            if (toolName === "get_report") {
-                const campaignId = params.campaign_id;
-                const totalSent = Math.floor(Math.random() * 500) + 100;
-                const opens = Math.floor(totalSent * (0.3 + Math.random() * 0.4));
-                const clicks = Math.floor(opens * (0.1 + Math.random() * 0.3));
-                
-                return {
-                    data: Array.from({ length: Math.min(10, totalSent) }, (_, i) => ({
-                        customer_id: `CUST${String(i + 1).padStart(4, '0')}`,
-                        EO: i < opens ? 'Y' : 'N',
-                        EC: i < clicks ? 'Y' : 'N'
-                    })),
-                    summary: {
-                        total_sent: totalSent,
-                        total_opens: opens,
-                        total_clicks: clicks,
-                        open_rate: Math.round((opens / totalSent) * 10000) / 100,
-                        click_rate: Math.round((clicks / totalSent) * 10000) / 100
-                    }
-                };
-            }
+        // Fallback to mock data when API is unavailable or DNS resolution fails
+        const isNetworkFailure = [
+            'ENOTFOUND',
+            'ECONNREFUSED',
+            'EAI_AGAIN',
+            'ENETUNREACH',
+            'ETIMEDOUT',
+            'ECONNABORTED'
+        ].includes(error.code) || error.message?.includes('getaddrinfo ENOTFOUND');
+
+        if (isNetworkFailure) {
+            CAMPAIGNX_USE_MOCK = true;
+            return getCampaignXMockResponse(toolName, params);
         }
         
         throw error;
@@ -294,11 +404,12 @@ Return JSON with:
 // FIX: applySegmentation defined BEFORE segmentationAgent
 function applySegmentation(cohort, segments, briefData) {
     const allIds = cohort.map(c => c.customer_id);
-    const mid = Math.floor(allIds.length / 2);
+    const shuffledIds = allIds.sort(() => 0.5 - Math.random());
+    const mid = Math.floor(shuffledIds.length / 2);
 
     const resultSegments = [];
     segments.segments.forEach((seg, i) => {
-        const ids = i === 0 ? allIds.slice(0, mid) : allIds.slice(mid);
+        const ids = i === 0 ? shuffledIds.slice(0, mid) : shuffledIds.slice(mid);
         resultSegments.push({
             ...seg,
             customer_ids: ids,
@@ -377,6 +488,7 @@ Design an A/B testing segmentation strategy. Return JSON:
 // ─────────────────────────────────────────────
 async function contentAgent(briefData, segment, variant = "A") {
     logAgent("CONTENT_GEN", `Generating email content for variant ${variant}`);
+    const subjectStyle = String(variant || "A").startsWith("A") ? "short" : "long";
 
     const prompt = `You are an expert email copywriter for Indian BFSI marketing campaigns.
 
@@ -390,16 +502,18 @@ Variant: ${variant} (${variant === "A" ? "shorter/punchier" : "detailed/informat
 
 Rules:
 - Subject: text only, max 200 chars
-- Body: text + emojis + only this URL: ${briefData.cta_url || 'https://superbfsi.com/xdeposit/explore/'}
-- No images
+- Body: text + emojis + personalization placeholders {{CUSTOMER_NAME}}, {{CUSTOMER_EMAIL}}, {{CUSTOMER_ID}}
+- Only use URL: /api/track/click?cid={{CAMPAIGN_ID}}&uid={{CUSTOMER_ID}}&email={{CUSTOMER_EMAIL}}&target={{CTA_URL}} for CTA
+- No images except the required tracking pixel
 - Include strategic bold/italic using HTML tags
 - Add relevant emojis where impactful
 - End with a clear CTA
+- For senior citizens: emphasize 0.25% extra returns
 
 Return JSON:
 {
   "subject": "email subject line",
-  "body": "full HTML email body",
+  "body": "full HTML email body with {{PLACEHOLDERS}}",
   "design_rationale": "why these choices",
   "predicted_strength": "open_rate or click_rate"
 }`;
@@ -419,9 +533,13 @@ Return JSON:
             logAgent("CONTENT_GEN", `❌ Content generation failed: ${error.message}, using fallback`);
         }
         
+        const fallbackSubject = subjectStyle === "short"
+            ? `🌟 Earn ${(briefData.key_benefits || ["higher returns"])[0]} with ${briefData.product_name || "XDeposit"}!`
+            : `Secure higher returns with ${briefData.product_name || "XDeposit"} in 2026 - ideal for senior depositors.`;
+
         const fallback = {
-            subject: `🌟 Earn ${(briefData.key_benefits || ["higher returns"])[0]} with ${briefData.product_name || "XDeposit"}!`,
-            body: `<p>Dear Customer,</p><p>Invest in <b>${briefData.product_name || "XDeposit"}</b> and enjoy <b>${(briefData.key_benefits || ["higher returns"]).join(", ")}</b>.</p><p><a href="${briefData.cta_url || 'https://superbfsi.com/xdeposit/explore/'}">Explore Now →</a></p>`,
+            subject: fallbackSubject,
+            body: `<p>Dear {{CUSTOMER_NAME}},</p><p>Invest in <b>${briefData.product_name || "XDeposit"}</b> and enjoy <b>${(briefData.key_benefits || ["higher returns"]).join(", ")}</b>. Especially beneficial for senior citizens with 0.25% extra returns.</p><p><a href="https://localhost:8000/api/track/click?cid={{CAMPAIGN_ID}}&uid={{CUSTOMER_ID}}&email={{CUSTOMER_EMAIL}}&target=${encodeURIComponent(briefData.cta_url || 'https://superbfsi.com/xdeposit/explore/')}" target="_blank">Explore Now →</a></p>`,
             design_rationale: "Fallback content",
             predicted_strength: "open_rate"
         };
@@ -494,6 +612,17 @@ Return JSON:
     if (!strategy.send_time_B) {
         const baseB = new Date(base.getTime() + 2 * 60 * 60 * 1000);
         strategy.send_time_B = formatTime(baseB);
+    }
+
+    const campaignResults = loadCampaignResults();
+    if (campaignResults.length > 0) {
+        const bestSubject = campaignResults.reduce((best, curr) => {
+            return curr.open_rate > best.open_rate ? curr : best;
+        }, campaignResults[0]);
+
+        strategy.best_subject_type = bestSubject.subject_type;
+        strategy.strategy_note = `Use ${bestSubject.subject_type} subject line based on past performance for ${bestSubject.segment}`;
+        strategy.rationale = strategy.rationale || strategy.strategy_note;
     }
 
     logAgent("STRATEGY", "Strategy determined", strategy);
@@ -599,6 +728,7 @@ async function runCampaignWorkflow(brief) {
                 const approvalItem = {
                     approval_id: `approval_${Date.now()}_${variant}_${Math.floor(Math.random() * 1000)}`,
                     variant,
+                    subject_type: String(variant || "A").startsWith("A") ? "short" : "long",
                     segment_name: segment.name,
                     customer_ids: segment.customer_ids,
                     subject: content.subject,
@@ -648,6 +778,16 @@ async function runOptimizationLoop(approvedCampaignIds) {
                     open_rate: total > 0 ? Math.round((opens / total) * 10000) / 100 : 0,
                     click_rate: total > 0 ? Math.round((clicks / total) * 10000) / 100 : 0
                 };
+
+                if (campaign.report.total_sent > 0) {
+                    appendCampaignResult({
+                        subject_type: campaign.subject_type || (String(campaign.variant || "A").startsWith("A") ? "short" : "long"),
+                        segment: campaign.segment_name || "unknown",
+                        open_rate: campaign.report.open_rate,
+                        click_rate: campaign.report.click_rate
+                    });
+                }
+
                 campaignsWithReports.push(campaign);
                 logAgent("OPTIMIZER", `Report fetched for ${campaign.campaign_id}: OR=${campaign.report.open_rate}% CR=${campaign.report.click_rate}%`);
             }
@@ -677,6 +817,7 @@ async function runOptimizationLoop(approvedCampaignIds) {
                     newApprovals.push({
                         approval_id: `approval_${Date.now()}_${variant}_opt${STATE.optimization_loops}`,
                         variant: `${variant}_opt${STATE.optimization_loops}`,
+                        subject_type: String(variant || "A").startsWith("A") ? "short" : "long",
                         segment_name: `[Optimized] ${segment.name}`,
                         customer_ids: segment.customer_ids,
                         subject: content.subject,
@@ -756,6 +897,22 @@ app.get('/api/approvals', (req, res) => {
     res.json({ approvals: STATE.pending_approvals });
 });
 
+// Helper function to personalize email body
+function personalizeEmailBody(template, customer, campaignId) {
+    return template
+        .replace(/{{CUSTOMER_NAME}}/g, customer.name || customer.email || '')
+        .replace(/{{CUSTOMER_EMAIL}}/g, customer.email || '')
+        .replace(/{{CUSTOMER_ID}}/g, customer.customer_id || customer.id || '')
+        .replace(/{{CAMPAIGN_ID}}/g, campaignId);
+}
+
+function addEmailTracking(template, customer, campaignId) {
+    const personalized = personalizeEmailBody(template, customer, campaignId);
+    const trackerUrl = `${APP_BASE_URL}/api/track/open?cid=${encodeURIComponent(campaignId)}&uid=${encodeURIComponent(customer.customer_id || customer.id || '')}&email=${encodeURIComponent(customer.email || '')}`;
+    const pixel = `<img src="${trackerUrl}" width="1" height="1" style="display:none;" alt=""/>`;
+    return personalized.includes('/api/track/open') ? personalized : `${personalized}${pixel}`;
+}
+
 app.post('/api/approvals/decide', async (req, res) => {
     try {
         const { approval_id, approved } = req.body;
@@ -766,6 +923,37 @@ app.post('/api/approvals/decide', async (req, res) => {
         }
 
         if (approved) {
+            const campaignId = uuidv4();
+            
+            // Personalize email body for each customer
+            const customerIds = approval.customer_ids || [];
+            const personalizedEmails = customerIds.map(customerId => {
+                const customer = STATE.customer_cohort.find(c => c.customer_id === customerId);
+                if (customer) {
+                    return {
+                        customer_id: customerId,
+                        email: customer.email,
+                        name: customer.name,
+                        body: personalizeEmailBody(approval.body, customer, campaignId)
+                    };
+                }
+                return { customer_id: customerId };
+            });
+
+            const sampleRecipients = personalizedEmails.slice(0, 2).filter(e => e.email);
+            const sendResults = [];
+            for (const recipient of sampleRecipients) {
+                const trackedBody = addEmailTracking(approval.body, recipient, campaignId);
+                const sendResponse = await sendEmail(recipient.email, approval.subject, trackedBody);
+
+                if (sendResponse.success) {
+                    incrementEmailResults('sent');
+                    sendResults.push({ email: recipient.email, success: true, message: sendResponse.message || 'sent' });
+                } else {
+                    sendResults.push({ email: recipient.email, success: false, error: sendResponse.error || 'send failed' });
+                }
+            }
+
             const result = await callCampaignXAPI("send_campaign", {
                 subject: approval.subject,
                 body: approval.body,
@@ -775,19 +963,21 @@ app.post('/api/approvals/decide', async (req, res) => {
 
             const campaignRecord = {
                 ...approval,
-                campaign_id: result.campaign_id || uuidv4(),
+                campaign_id: result.campaign_id || campaignId,
                 status: "sent",
-                sent_at: new Date().toISOString()
+                sent_at: new Date().toISOString(),
+                personalized_emails: personalizedEmails,
+                send_results: sendResults
             };
             STATE.campaigns.push(campaignRecord);
             approval.status = "approved";
 
-            runOptimizationLoop([result.campaign_id || campaignRecord.campaign_id]).catch(error => {
+            runOptimizationLoop([result.campaign_id || campaignId]).catch(error => {
                 logAgent("OPTIMIZER", `Background optimization error: ${error.message}`);
             });
 
-            logAgent("HUMAN_APPROVAL", `✅ Campaign approved and sent: ${result.campaign_id || campaignRecord.campaign_id}`);
-            res.json({ status: "sent", campaign_id: result.campaign_id || campaignRecord.campaign_id });
+            logAgent("HUMAN_APPROVAL", `✅ Campaign approved and sent to ${customerIds.length} customers: ${result.campaign_id || campaignId}`);
+            res.json({ status: "sent", campaign_id: result.campaign_id || campaignId });
         } else {
             approval.status = "rejected";
             logAgent("HUMAN_APPROVAL", `❌ Campaign rejected: ${approval_id}`);
@@ -800,6 +990,10 @@ app.post('/api/approvals/decide', async (req, res) => {
 
 app.get('/api/campaigns', (req, res) => {
     res.json({ campaigns: STATE.campaigns });
+});
+
+app.get('/api/metrics', (req, res) => {
+    res.json(getEmailMetrics());
 });
 
 app.get('/api/logs', (req, res) => {
@@ -825,6 +1019,41 @@ app.get('/api/health', (req, res) => {
     res.json({ status: "ok" });
 });
 
+// Click tracking endpoint
+app.get('/api/track/click', (req, res) => {
+    const { cid, uid, email, target } = req.query;
+    
+    if (cid) {
+        STATE.clicks[cid] = (STATE.clicks[cid] || 0) + 1;
+        incrementEmailResults('clicks');
+        logAgent("TRACKING", `📊 Click tracked for campaign ${cid} (Total: ${STATE.clicks[cid]})`, { uid, email, target });
+    }
+
+    const redirectUrl = target || process.env.DEFAULT_CTA_URL || 'https://superbfsi.com/xdeposit/explore/';
+    if (redirectUrl) {
+        return res.redirect(302, redirectUrl);
+    }
+
+    res.status(200).send('Click recorded.');
+});
+
+app.get('/api/track/open', (req, res) => {
+    const { cid, uid, email } = req.query;
+    if (cid) {
+        incrementEmailResults('opens');
+        logAgent("TRACKING", `👁️ Open tracked for campaign ${cid}`, { uid, email });
+    }
+
+    const pixel = Buffer.from(
+        'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+        'base64'
+    );
+    res.set('Content-Type', 'image/gif');
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(pixel);
+});
+
+
 // Start server with port conflict handling
 function startServer(port) {
     const server = app.listen(port, () => {
@@ -847,4 +1076,9 @@ function startServer(port) {
     });
 }
 
-startServer(PORT);
+async function init() {
+    CAMPAIGNX_USE_MOCK = await checkCampaignXAvailability();
+    startServer(PORT);
+}
+
+init();

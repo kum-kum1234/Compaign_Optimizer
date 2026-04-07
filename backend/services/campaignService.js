@@ -1,6 +1,6 @@
 const axios = require("axios")
 
-const BASE_URL = "https://campaignx.inxiteout.ai/api/v1"
+const BASE_URL = process.env.CAMPAIGNX_BASE_URL || "https://campaignx.inxiteout.ai/api/v1"
 const API_KEY = process.env.CAMPAIGNX_API_KEY
 const TIMEOUT = 15000
 
@@ -11,8 +11,8 @@ const handleApiError = (error, fallbackData) => {
     console.log("Authentication failed - check API key")
   } else if (error.response?.status === 429) {
     console.log("Rate limit exceeded - using fallback data")
-  } else if (error.code === 'ECONNABORTED') {
-    console.log("Request timeout - using fallback data")
+  } else if (['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNABORTED'].includes(error.code) || error.message?.includes('getaddrinfo ENOTFOUND')) {
+    console.log("Network or DNS failure - using fallback data")
   }
   return fallbackData
 }
